@@ -5,10 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// Check reports the problems of every store's notebooks: orphan, nested and
-// stray notebooks; also misplaced store markers. The storesync package checks
+// Check reports the problems of every store's notebooks: orphan, clashing,
+// nested and stray notebooks; also misplaced store markers. The storesync package checks
 // how stores sync. It changes nothing.
 func (e Env) Check() []string {
 	stores, misplaced := e.Stores()
@@ -17,13 +18,13 @@ func (e Env) Check() []string {
 		problems = append(problems, fmt.Sprintf("%s: store marker outside a %s/ folder", marker, StoreDir))
 	}
 	for _, store := range stores {
-		problems = append(problems, checkNotebooks(store)...)
+		problems = append(problems, e.checkNotebooks(store)...)
 	}
 	return problems
 }
 
 // checkNotebooks reports the problems of store's visible folders.
-func checkNotebooks(store string) []string {
+func (e Env) checkNotebooks(store string) []string {
 	if _, err := os.ReadDir(store); err != nil {
 		return []string{fmt.Sprintf("%s: %v", store, err)}
 	}
@@ -33,9 +34,14 @@ func checkNotebooks(store string) []string {
 			problems = append(problems, fmt.Sprintf("%s: stray folder, not a notebook", dir))
 			continue
 		}
-		if folder := folderOf(dir); !exists(folder) {
+		switch served := e.folders(dir); {
+		case len(served) == 0:
+			folder := e.servedFolder(dir, "<host>")
 			problems = append(problems, fmt.Sprintf("%s: orphan, %s is gone: folio mv %s <new folder>, or folio forget %s",
 				dir, folder, folder, folder))
+		case len(served) > 1:
+			problems = append(problems, fmt.Sprintf("%s: clash, one notebook serves %s: rename all but one",
+				dir, strings.Join(served, " and ")))
 		}
 		problems = append(problems, checkInside(dir)...)
 	}

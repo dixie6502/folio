@@ -101,7 +101,7 @@ func TestMoveRefusesWithoutChangingAnything(t *testing.T) {
 	taken := mkdir(t, filepath.Join(owner, "taken"))
 
 	_, err := env.Move(project, filepath.Join(elsewhere, "project"), outsideSparseStores)
-	wantError(t, err, "no notebooks/")
+	wantError(t, err, "no store ")
 	_, err = env.Move(project, taken, outsideSparseStores)
 	wantError(t, err, "already exists")
 	_, err = env.Move(filepath.Join(owner, "missing"), filepath.Join(owner, "missing2"), outsideSparseStores)

@@ -13,12 +13,14 @@ import (
 type Confirm func(question string) bool
 
 // Init creates the notebook of folder dir and returns it; an existing one is
-// returned as is. With a store in the reference folder's owner folder, the
-// notebook goes there; otherwise, or when local is set, it is a local notes/
+// returned as is. With a store serving the reference folder, the notebook
+// goes there; otherwise, or when local is set, it is a local notes/
 // in the reference folder. Without local, a local notebook needs confirm's yes.
 func (e Env) Init(dir string, local bool, confirm Confirm) (string, error) {
-	here := e.locate(dir)
+	here, err := e.locate(dir)
 	switch {
+	case err != nil:
+		return "", err
 	case here.store != "":
 		return "", fmt.Errorf("inside the store %s, not a project folder", here.store)
 	case here.ref == e.Home:
@@ -28,7 +30,7 @@ func (e Env) Init(dir string, local bool, confirm Confirm) (string, error) {
 		if here.notebook != "" {
 			return create(here.notebook, e.template(filepath.Dir(here.notebook)))
 		}
-		missing := fmt.Sprintf("no %s/ in %s", StoreDir, filepath.Dir(here.ref))
+		missing := e.missingStore(here.ref)
 		if confirm == nil {
 			return "", fmt.Errorf("%s: folio init --local creates a local %s/ instead", missing, LocalDir)
 		}

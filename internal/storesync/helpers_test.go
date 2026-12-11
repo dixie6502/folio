@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dixie6502/folio/internal/notebook"
 	"github.com/dixie6502/folio/internal/testutil"
 )
 
@@ -67,6 +68,7 @@ func machine(t *testing.T, home, name, url string, cloneArgs ...string) (string,
 		Gitleaks:   gitleaks,
 		StatusFile: filepath.Join(home, name, "status.json"),
 		Now:        func() time.Time { return testTime },
+		Notebooks:  notebook.Env{Home: filepath.Join(home, name)},
 	}
 }
 

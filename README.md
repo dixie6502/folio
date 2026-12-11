@@ -1,7 +1,7 @@
 # folio
 
 A notational-velocity switcher over plain-markdown notes, one notebook per
-folder. Notebooks live beside your projects, never inside them: a clone's
+folder. Notebooks live outside your projects, never inside them: a clone's
 notebook sits in its owner's `notebooks/` store, a git repository synced
 between machines, and any other folder can keep a local `notes/`. Structure
 comes mainly from `#tags` you define inside the notes (e.g. `#moc` for a map of
@@ -61,21 +61,37 @@ the editor opens there too, whatever folio's stdin and stdout.
     <note>.md
 ```
 
+Or the layout by role, code and notes apart (no host level for notes):
+
+```
+~/src/<host>/<owner>/<repo>/     a project clone
+~/notes/<owner>/notebooks/       the owner's store, for every host
+  <repo>/                        the notebook of ~/src/<host>/<owner>/<repo>
+```
+
+Both layouts work side by side; folio picks the store from where the project
+sits. Two projects `~/src/<host>/<owner>/<repo>` under different hosts would
+share one notebook: folio never guesses which one owns it, so it refuses to
+open, create, move or forget that notebook, and `folio check` reports the clash.
+Folders under `~/src` or `~/notes` other than such projects have no store
+notebook.
+
 - A **store** is a `notebooks/` folder holding `.folio`, in an owner folder
-  (`~/<host>/<owner>/`). You set it up, usually by cloning the owner's notes
-  repository: `git clone --filter=blob:none --sparse <url>
-  ~/GitHub/<owner>/notebooks`. The marker is committed, so it comes with the
+  (`~/<host>/<owner>/`, or `~/notes/<owner>/` in the layout by role). You set
+  it up, usually by cloning the owner's notes repository: `git clone
+  --filter=blob:none --sparse <url> ~/GitHub/<owner>/notebooks`. The marker is committed, so it comes with the
   clone. folio never creates a store.
 - A **notebook** is a folder holding `.notebook`: one per project in a store,
   named after the project's folder, or a **local notebook**, a `notes/` folder
   inside the folder it serves, never synced.
 - The **current notebook**: take the git top level (for a worktree, its main
   checkout, so a worktree shares its repository's notebook), else the current
-  folder. Its notebook is the one in its parent's store, else the nearest
+  folder. Its notebook is the one in the store serving it (its parent's, or
+  `~/notes/<owner>/notebooks` for `~/src/<host>/<owner>/<repo>`), else the nearest
   `notes/` up to `~` (never `~` itself); inside a store's notebook, that
   notebook. Elsewhere folio refuses: there is no default notebook.
 
-`folio init` creates the current folder's notebook in its parent's store and
+`folio init` creates the current folder's notebook in the store serving it and
 copies the template into it. With no store there, it asks whether to create a
 local `notes/` instead (warning when that would sit inside a repository);
 `folio init --local` does it without asking. Without a terminal it never asks:
@@ -109,7 +125,8 @@ automatically.
 
 ### Sync
 
-`folio sync` syncs every store at `~/*/*/notebooks` that has a remote; local
+`folio sync` syncs every store at `~/*/*/notebooks` (which includes
+`~/notes/<owner>/notebooks`) that has a remote; local
 notebooks are never synced. `folio sync --daemon`, run by the `folio-sync`
 systemd user unit (`contrib/folio-sync.service`), polls the stores every 10 s,
 syncs one once its changes have rested for 60 s, and every store every 3 minutes
@@ -138,7 +155,8 @@ Each store's last success and last error go to `~/.cache/folio/status.json`
 ### Health check
 
 `folio check` changes nothing, and exits 1 when it reports any of: orphan
-notebooks (with the `folio mv` or `folio forget` to run), stray folders in a
+notebooks (with the `folio mv` or `folio forget` to run), notebooks serving
+projects under two hosts, stray folders in a
 store, nested notebooks, store markers outside a `notebooks/` folder, conflict
 files, and stores that do not sync (no git, no remote, no upstream yet, unpushed
 commits, never synced, last synced over an hour ago, or a last sync that failed,

@@ -1,9 +1,16 @@
 // Package notebook finds, creates, moves and checks folio notebooks.
 //
 // A store is a folder named notebooks/ holding a .folio marker, in an owner
-// folder ~/<host>/<owner>/; it holds one notebook per project of that owner,
-// named after the project's folder. A local notebook is a notes/ folder inside
-// the folder it serves. Either kind of notebook holds a .notebook marker.
+// folder; it holds one notebook per project of that owner, named after the
+// project's folder. Two layouts place it:
+//
+//   - beside the code: the store ~/<host>/<owner>/notebooks serves the
+//     projects ~/<host>/<owner>/<repo>;
+//   - by role: the store ~/notes/<owner>/notebooks serves the projects
+//     ~/src/<host>/<owner>/<repo>, of any host.
+//
+// A local notebook is a notes/ folder inside the folder it serves. Either kind
+// of notebook holds a .notebook marker.
 package notebook
 
 import (
@@ -11,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dixie6502/folio/internal/gitcmd"
@@ -25,8 +33,20 @@ const (
 	TemplateDir    = ".template"
 )
 
-// storeDepth is how many folders below ~ a store sits: ~/<host>/<owner>/notebooks.
+// The top folders of the layout by role: code in ~/src/<host>/<owner>/<repo>,
+// stores in ~/notes/<owner>/notebooks.
+const (
+	codeRoot  = "src"
+	notesRoot = "notes"
+)
+
+// storeDepth is how many folders below ~ a store sits:
+// ~/<host>/<owner>/notebooks, or ~/notes/<owner>/notebooks.
 const storeDepth = 3
+
+// codeDepth is how many folders below ~ a project sits in the layout by role:
+// ~/src/<host>/<owner>/<repo>.
+const codeDepth = 4
 
 // ErrNoNotebook means the folder has no notebook.
 var ErrNoNotebook = errors.New("no notebook here: folio init")
@@ -59,23 +79,27 @@ type location struct {
 	notebook string // ref's notebook in its owner's store; "" without a store
 }
 
-// locate works out where folder dir stands.
-func (e Env) locate(dir string) location {
+// locate works out where folder dir stands; it fails on a clash.
+func (e Env) locate(dir string) (location, error) {
 	here := location{dir: physical(dir)}
 	if store, ok := e.enclosingStore(here.dir); ok {
 		here.store = store
-		return here
+		return here, nil
 	}
 	here.ref, here.inRepo = referenceFolder(here.dir)
-	here.notebook, _ = e.storeNotebook(here.ref)
-	return here
+	var err error
+	here.notebook, err = e.storeNotebook(here.ref)
+	return here, err
 }
 
 // Find returns the notebook of folder dir: inside a store, the notebook dir
 // lies in; else the reference folder's notebook in its owner's store; else
 // the nearest local notes/ from dir up to, not including, the home folder.
 func (e Env) Find(dir string) (string, error) {
-	here := e.locate(dir)
+	here, err := e.locate(dir)
+	if err != nil {
+		return "", err
+	}
 	if here.store != "" {
 		for d := here.dir; d != here.store; d = filepath.Dir(d) {
 			if IsNotebook(d) {
@@ -96,31 +120,99 @@ func (e Env) Find(dir string) (string, error) {
 }
 
 // storeNotebook returns where folder ref's notebook sits in its owner's
-// store; ok is false when there is no store there.
-func (e Env) storeNotebook(ref string) (notebook string, ok bool) {
-	store := filepath.Join(filepath.Dir(ref), StoreDir)
+// store; "" when no store serves ref. A notebook that also serves another
+// existing folder is a clash, an error: folio never guesses which folder owns
+// it.
+func (e Env) storeNotebook(ref string) (string, error) {
+	store := e.storeFor(ref)
 	if !e.isStore(store) {
-		return "", false
+		return "", nil
 	}
-	return filepath.Join(store, filepath.Base(ref)), true
+	notebook := filepath.Join(store, filepath.Base(ref))
+	if others := slices.DeleteFunc(e.folders(notebook), func(folder string) bool { return folder == ref }); len(others) > 0 {
+		return "", fmt.Errorf("%s also serves %s: clash, rename all but one (folio check)", notebook, strings.Join(others, " and "))
+	}
+	return notebook, nil
 }
 
-// folderOf returns the folder a store notebook belongs to, the inverse of
-// storeNotebook.
-func folderOf(notebook string) string {
-	return filepath.Join(filepath.Dir(filepath.Dir(notebook)), filepath.Base(notebook))
+// storeFor returns where the store serving folder ref would sit, "" for none:
+// ~/notes/<owner>/notebooks for ~/src/<host>/<owner>/<repo>, nothing for any
+// other folder under ~/src or ~/notes, else the notebooks/ beside ref.
+func (e Env) storeFor(ref string) string {
+	parts := e.homeParts(ref)
+	switch {
+	case len(parts) == codeDepth && parts[0] == codeRoot:
+		return filepath.Join(e.Home, notesRoot, parts[2], StoreDir)
+	case len(parts) > 0 && (parts[0] == codeRoot || parts[0] == notesRoot):
+		return ""
+	}
+	return filepath.Join(filepath.Dir(ref), StoreDir)
 }
 
-// HasFolder reports whether the folder a store notebook belongs to exists on
-// this machine (it is no orphan).
-func HasFolder(notebook string) bool { return exists(folderOf(notebook)) }
+// homeParts splits path's folders below the home folder; nil when path is
+// not below it.
+func (e Env) homeParts(path string) []string {
+	rel, err := filepath.Rel(e.Home, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	return strings.Split(rel, string(filepath.Separator))
+}
 
-// isStore reports whether dir is a store: ~/<host>/<owner>/notebooks holding
-// the store marker.
+// servedFolder returns the folder a store notebook serves, the inverse of
+// storeFor: beside the store, or ~/src/<host>/<owner>/<repo> for a notebook
+// in ~/notes/<owner>/notebooks, where host fills the host level.
+func (e Env) servedFolder(notebook, host string) string {
+	store := filepath.Dir(notebook)
+	if !e.isRoleStore(store) {
+		return filepath.Join(filepath.Dir(store), filepath.Base(notebook))
+	}
+	return filepath.Join(e.Home, codeRoot, host, Owner(store), filepath.Base(notebook))
+}
+
+// isRoleStore reports whether store sits in the layout by role, in ~/notes.
+func (e Env) isRoleStore(store string) bool {
+	parts := e.homeParts(store)
+	return len(parts) > 0 && parts[0] == notesRoot
+}
+
+// folders returns the existing folders a store notebook serves: the one
+// beside its store, or every ~/src/<host>/<owner>/<repo> for a notebook in
+// ~/notes/<owner>/notebooks. More than one is a clash.
+func (e Env) folders(notebook string) []string {
+	hosts := []string{""}
+	if e.isRoleStore(filepath.Dir(notebook)) {
+		hosts = nil
+		for _, host := range visibleDirs(filepath.Join(e.Home, codeRoot)) {
+			hosts = append(hosts, filepath.Base(host))
+		}
+	}
+	var found []string
+	for _, host := range hosts {
+		if folder := e.servedFolder(notebook, host); exists(folder) {
+			found = append(found, folder)
+		}
+	}
+	return found
+}
+
+// missingStore says, for messages, that no store serves folder ref, naming
+// where one would sit.
+func (e Env) missingStore(ref string) string {
+	if store := e.storeFor(ref); store != "" {
+		return "no store " + store
+	}
+	return "no store serves " + ref
+}
+
+// HasFolder reports whether a folder a store notebook serves exists on this
+// machine (it is no orphan).
+func (e Env) HasFolder(notebook string) bool { return len(e.folders(notebook)) > 0 }
+
+// isStore reports whether dir is a store: ~/<host>/<owner>/notebooks or
+// ~/notes/<owner>/notebooks holding the store marker.
 func (e Env) isStore(dir string) bool {
-	rel, err := filepath.Rel(e.Home, dir)
-	return err == nil && filepath.Base(dir) == StoreDir && !strings.HasPrefix(rel, "..") &&
-		len(strings.Split(rel, string(filepath.Separator))) == storeDepth &&
+	return filepath.Base(dir) == StoreDir && len(e.homeParts(dir)) == storeDepth &&
 		isFile(filepath.Join(dir, StoreMarker))
 }
 

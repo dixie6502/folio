@@ -30,6 +30,7 @@ type Syncer struct {
 	Gitleaks   string           // path to gitleaks; "" blocks every push
 	StatusFile string           // where each store's last sync is recorded
 	Now        func() time.Time // the clock
+	Notebooks  notebook.Env     // where notebooks' folders are looked for
 }
 
 // New returns a Syncer for this machine.
@@ -42,8 +43,13 @@ func New() (Syncer, error) {
 	if err != nil {
 		return Syncer{}, err
 	}
+	notebooks, err := notebook.NewEnv()
+	if err != nil {
+		return Syncer{}, err
+	}
 	gitleaks, _ := exec.LookPath("gitleaks")
 	return Syncer{
+		Notebooks:  notebooks,
 		Host:       host,
 		Gitleaks:   gitleaks,
 		StatusFile: filepath.Join(cache, "folio", "status.json"),
@@ -154,7 +160,7 @@ func (s Syncer) cycle(store string) (Outcome, error) {
 		}
 	}
 
-	if err := growCheckout(store); err != nil {
+	if err := s.growCheckout(store); err != nil {
 		return outcome, err
 	}
 	if outcome.Committed, err = s.commit(store); err != nil {
@@ -170,7 +176,7 @@ func (s Syncer) cycle(store string) (Outcome, error) {
 			return outcome, err
 		}
 		if merge.merged {
-			if err := growCheckout(store); err != nil {
+			if err := s.growCheckout(store); err != nil {
 				return outcome, err
 			}
 		}
@@ -252,7 +258,7 @@ func (s Syncer) scan(store, revisions string) error {
 // growCheckout adds to a sparse store's checkout every notebook on disk (so a
 // new one can be committed) and every notebook whose folder exists on this
 // machine, plus the store's template. It never removes one.
-func growCheckout(store string) error {
+func (s Syncer) growCheckout(store string) error {
 	if !isSparse(store) {
 		return nil
 	}
@@ -276,7 +282,7 @@ func growCheckout(store string) error {
 	}
 	tracked, _ := gitcmd.Run(store, "ls-tree", "-d", "--name-only", "-z", "HEAD")
 	for _, name := range strings.Split(tracked, "\x00") {
-		if name == notebook.TemplateDir || (name != "" && notebook.HasFolder(filepath.Join(store, name))) {
+		if name == notebook.TemplateDir || (name != "" && s.Notebooks.HasFolder(filepath.Join(store, name))) {
 			want(name)
 		}
 	}

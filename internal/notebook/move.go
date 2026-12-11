@@ -18,8 +18,9 @@ type CheckOut func(notebook string) error
 // Move moves folder oldPath to newPath together with its store notebook, and
 // returns what it did. When the folder was already moved by hand (oldPath
 // gone, newPath present), it moves only the notebook. A local notes/ travels
-// inside its folder. Nothing moves unless both moves can be done, but in a
-// sparse store both notebooks are first added to the checkout.
+// inside its folder. A move between hosts in ~/src keeps the notebook, which
+// serves both. Nothing moves unless both moves can be done, but in a sparse
+// store both notebooks are first added to the checkout.
 func (e Env) Move(oldPath, newPath string, checkOut CheckOut) ([]string, error) {
 	oldPath, err := absolutePath(oldPath)
 	if err != nil {
@@ -37,18 +38,34 @@ func (e Env) Move(oldPath, newPath string, checkOut CheckOut) ([]string, error) 
 		return nil, fmt.Errorf("neither %s nor %s exists", oldPath, newPath)
 	}
 
-	oldNotebook, ok := e.storeNotebook(oldPath)
+	if store := e.storeFor(oldPath); store != "" && store == e.storeFor(newPath) && filepath.Base(oldPath) == filepath.Base(newPath) {
+		// From one host to another in ~/src: the notebook stays where it is.
+		if !moveFolder {
+			return nil, fmt.Errorf("%s and %s share one notebook: nothing to move", oldPath, newPath)
+		}
+		if err := move(oldPath, newPath); err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("moved %s to %s; its notebook stays", oldPath, newPath)}, nil
+	}
+	oldNotebook, err := e.storeNotebook(oldPath)
+	if err != nil {
+		return nil, err
+	}
 	// A tracked notebook absent from disk lies outside a sparse checkout.
-	if ok && !exists(oldNotebook) && isTracked(oldNotebook) {
+	if oldNotebook != "" && !exists(oldNotebook) && isTracked(oldNotebook) {
 		if err := checkOut(oldNotebook); err != nil {
 			return nil, err
 		}
 	}
-	moveNotebook := ok && IsNotebook(oldNotebook)
+	moveNotebook := oldNotebook != "" && IsNotebook(oldNotebook)
 	var newNotebook string
 	if moveNotebook {
-		if newNotebook, ok = e.storeNotebook(newPath); !ok {
-			return nil, fmt.Errorf("no %s/ in %s for the notebook %s", StoreDir, filepath.Dir(newPath), oldNotebook)
+		if newNotebook, err = e.storeNotebook(newPath); err != nil {
+			return nil, err
+		}
+		if newNotebook == "" {
+			return nil, fmt.Errorf("%s for the notebook %s", e.missingStore(newPath), oldNotebook)
 		}
 		// Checked out first: in a sparse store, a tracked notebook can be
 		// absent from disk.
